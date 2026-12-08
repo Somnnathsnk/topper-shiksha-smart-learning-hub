@@ -1,0 +1,21 @@
+{
+  "name": "smart-learning-hub",
+  "private": true,
+  "workspaces": [
+    "frontend",
+    "backend"
+  ],
+  "scripts": {
+    "dev": "concurrently -k \"npm run dev -w frontend\" \"npm run dev -w backend\"",
+    "build": "npm run build --workspaces",
+    "lint": "npm run lint --workspaces",
+    "typecheck": "npm run typecheck -w frontend",
+    "test": "npm test -w backend",
+    "test:e2e": "playwright test",
+    "seed": "npm run seed -w backend"
+  },
+  "devDependencies": {
+    "concurrently": "latest",
+    "@playwright/test": "latest"
+  }
+}

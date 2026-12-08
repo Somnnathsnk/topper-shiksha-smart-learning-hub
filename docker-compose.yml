@@ -1,0 +1,19 @@
+services:
+  mongo:
+    image: mongo:8
+    volumes:
+      - mongo_data:/data/db
+    ports:
+      - "127.0.0.1:27017:27017"
+  app:
+    build: .
+    environment:
+      MONGO_URI: mongodb://mongo:27017/learning_hub
+      WEB_ORIGIN: http://localhost:3200
+    depends_on:
+      - mongo
+    ports:
+      - "127.0.0.1:3200:3200"
+      - "127.0.0.1:4000:4000"
+volumes:
+  mongo_data:
