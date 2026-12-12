@@ -33,6 +33,15 @@ test("production public demo exposes limited sessions and protects fictional dat
    assert.equal(dashboard.user.role,role);
    assert.equal(dashboard.publicDemo,true);
    if(role==="admin"){
+    const path="/admin/bookings/DEMO-WELCOME";
+    const bookingStatus=async session=>(await (await read("/dashboard",session)).json()).bookings.find(b=>b.id==="DEMO-WELCOME").status;
+    const otherAdmin=(await write("/auth/demo",{role:"admin"})).headers.get("set-cookie").split(";")[0];
+    for(const status of ["Confirmed","Completed","Pending"]){
+     assert.equal((await write(path,{status},cookie,"PATCH")).status,200);
+     assert.equal(await bookingStatus(cookie),status);
+     assert.equal(await bookingStatus(otherAdmin),"Pending");
+    }
+   }else{
     assert.equal((await write("/admin/bookings/DEMO-WELCOME",{status:"Confirmed"},cookie,"PATCH")).status,403);
    }
    const attendance=await (await read("/attendance",cookie)).json();

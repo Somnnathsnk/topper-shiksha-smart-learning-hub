@@ -63,6 +63,7 @@ export function createApp(store) {
   const gateway=!publicDemo && key?.startsWith("rzp_test_") && process.env.RAZORPAY_KEY_SECRET ? new Razorpay({key_id:key,key_secret:process.env.RAZORPAY_KEY_SECRET}) : null;
   const cookie={httpOnly:true,sameSite:"lax",secure:production,path:"/api"};
   const api=express.Router();
+  const demoBookingEdits=new Map();
   app.disable("x-powered-by");
   app.use(helmet(),cors({origin,credentials:true}),express.json({limit:"96kb"}),cookieParser());
   app.use((req,res,next)=>{
@@ -75,10 +76,12 @@ export function createApp(store) {
     res.set("Cache-Control","no-store");
     if (["POST","PUT","PATCH","DELETE"].includes(req.method) && req.get("origin")!==origin) return next(Object.assign(new Error("Request origin rejected"),{status:403}));
     req.publicDemo=publicDemo;
-    if(publicDemo&&!["GET","HEAD","OPTIONS"].includes(req.method)&&!(req.method==="POST"&&["/auth/demo","/auth/logout"].includes(req.path)))return next(Object.assign(new Error("Changes are disabled in the public demo"),{status:403}));
+    const demoBookingUpdate=req.method==="PATCH"&&/^\/admin\/bookings\/[^/]+\/?$/.test(req.path);
+    if(publicDemo&&!demoBookingUpdate&&!["GET","HEAD","OPTIONS"].includes(req.method)&&!(req.method==="POST"&&["/auth/demo","/auth/logout"].includes(req.path)))return next(Object.assign(new Error("Changes are disabled in the public demo"),{status:403}));
     try {
       const claim=jwt.verify(req.cookies.hub_session,secret,{algorithms:["HS256"],audience:"learning-hub"});
       req.user=store.read().users.find(u=>u.id===claim.sub && u.version===claim.ver && !u.disabled);
+      if(publicDemo&&req.user?.role==="admin"&&claim.jti)req.demoSession=claim.jti;
     } catch {}
     next();
   });
@@ -87,8 +90,11 @@ export function createApp(store) {
     if (roles.length && !roles.includes(req.user.role)) return next(Object.assign(new Error("You do not have access"),{status:403}));
     next();
   };
+  const setSessionCookie=(res,user)=>{
+    res.cookie("hub_session",jwt.sign({ver:user.version},secret,{subject:user.id,audience:"learning-hub",expiresIn:"8h",algorithm:"HS256",...(publicDemo?{jwtid:randomUUID()}:{})}),{...cookie,maxAge:28800000});
+  };
   const session=(res,user)=>{
-    res.cookie("hub_session",jwt.sign({ver:user.version},secret,{subject:user.id,audience:"learning-hub",expiresIn:"8h",algorithm:"HS256"}),{...cookie,maxAge:28800000});
+    setSessionCookie(res,user);
     res.json(safeUser(user));
   };
   const addUser=async (body,role,other={})=>{
@@ -119,6 +125,7 @@ export function createApp(store) {
   });
   api.get("/auth/me",auth(),(req,res)=>res.json(safeUser(req.user)));
   api.post("/auth/logout",auth(),async(req,res)=>{
+    if(req.demoSession)demoBookingEdits.delete(req.demoSession);
     if(!publicDemo)await store.change(db=>{db.users.find(u=>u.id===req.user.id).version++;});
     res.clearCookie("hub_session",cookie).json({ok:true});
   });
@@ -225,6 +232,7 @@ export function createApp(store) {
   });
   api.get("/dashboard",auth(),(req,res)=>{
     const db=store.read(); const u=req.user; const staff=["admin","trainer"].includes(u.role);
+    if(publicDemo&&u.role==="admin"&&!req.demoSession)setSessionCookie(res,u);
     const courses=db.courses.filter(c=>inCourse(db,u,c.id));
     const courseSet=new Set(courses.map(c=>c.id));
     const students=db.users.filter(s=>u.role==="admin"?s.role==="student":ownsStudent(u,s));
@@ -237,7 +245,7 @@ export function createApp(store) {
       submissions:db.submissions.filter(visible),attempts:db.attempts.filter(a=>a.submittedAt && visible(a)),
       attendance:db.attendance.filter(visible),classes:db.classes.filter(x=>visible(x) && (staff || enrollments.some(e=>e.courseId===x.courseId && e.batchId===x.batchId))),notifications:db.notifications.filter(visible),
       payments:db.orders.filter(o=>u.role==="admin" || o.payerId===u.id),
-      ...(u.role==="admin"?{users:db.users.map(safeUser),bookings:db.bookings,inquiries:db.inquiries,audit:db.audit}:{}),
+      ...(u.role==="admin"?{users:db.users.map(safeUser),bookings:publicDemo?db.bookings.map(b=>({...b,status:demoBookingEdits.get(req.demoSession)?.get(b.id)??b.status})):db.bookings,inquiries:db.inquiries,audit:db.audit}:{}),
       ...(staff?{roster:db.users.filter(s=>enrollments.some(e=>e.studentId===s.id)).map(({id,name})=>({id,name}))}:{})
     });
   });
@@ -342,6 +350,16 @@ export function createApp(store) {
   });
   api.patch("/admin/bookings/:id",auth("admin"),async(req,res)=>{
     const {status}=z.object({status:z.enum(states)}).parse(req.body);
+    if(publicDemo){
+      if(!req.demoSession)fail(401,"Sign out and reopen the administrator demo to edit bookings");
+      const booking=requireItem(store.read().bookings.find(b=>b.id===req.params.id));
+      const edits=demoBookingEdits.get(req.demoSession)??new Map();
+      edits.set(booking.id,status);
+      demoBookingEdits.delete(req.demoSession);
+      demoBookingEdits.set(req.demoSession,edits);
+      if(demoBookingEdits.size>1000)demoBookingEdits.delete(demoBookingEdits.keys().next().value);
+      return res.json({ok:true});
+    }
     await store.change(db=>{
       const b=requireItem(db.bookings.find(x=>x.id===req.params.id)); b.status=status;
       db.audit.push({id:randomUUID(),actor:req.user.id,label:"Booking "+b.id+" → "+status,createdAt:stamp()});
