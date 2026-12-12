@@ -10,7 +10,7 @@ import "./attendance.css";
 import { PublicChrome, Notices } from "../ui/chrome";
 import { PublicDemoNotice } from "../ui/flows";
 const title="Topper Shiksha | Smart Learning Hub";
-const description="Independent EdTech demonstration for hands-on learning, attendance, and classroom management.";
+const description="Independent EdTech platform for hands-on learning, attendance, and classroom management.";
 export const metadata: Metadata={
  title,description,
  metadataBase:new URL(process.env.VERCEL_PROJECT_PRODUCTION_URL?"https://"+process.env.VERCEL_PROJECT_PRODUCTION_URL:"http://localhost:3200"),

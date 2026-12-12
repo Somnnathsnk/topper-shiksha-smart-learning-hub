@@ -12,6 +12,8 @@ import PDFDocument from "pdfkit";
 import {createHash, createHmac, randomBytes, randomUUID, timingSafeEqual} from "node:crypto";
 import {z} from "zod";
 import {categories,isoLater} from "./catalog.mjs";
+import {defaultSlug,platformSlug,slugSchema} from "./tenants.mjs";
+import {registerTenantRoutes} from "./tenant-routes.mjs";
 
 const fail = (status,message) => { throw Object.assign(new Error(message),{status}); };
 const str = z.string().trim().min(1).max(240);
@@ -20,7 +22,7 @@ const password = z.string().min(10).refine(v => Buffer.byteLength(v) <= 72,"Pass
 const opt = (v) => typeof v === "string" ? v : "";
 const requireItem = (item) => item || fail(404,"Record not found");
 const stamp = () => new Date().toISOString();
-const safeUser = ({id,role,name,email,age,parentId,disabled}) => ({id,role,name,email,age,parentId,disabled});
+const safeUser = ({id,role,name,email,age,parentId,disabled,mustChangePassword}) => ({id,role,name,email,age,parentId,disabled,mustChangePassword});
 const hash = token => createHash("sha256").update(token).digest("hex");
 const money = n => "INR " + (n/100).toFixed(2);
 export const signatureValid = (secret,order,payment,signature) => {
@@ -48,6 +50,7 @@ export function createApp(store) {
   const app=express();
   const production=process.env.NODE_ENV==="production";
   const publicDemo=process.env.PUBLIC_DEMO==="true";
+  const tenantMode=typeof store.withWorkspace==="function";
   if(publicDemo&&store.read().seedVersion!=="fictional-public-v1")throw new Error("Public demo requires fictional seed data");
   const origin=process.env.WEB_ORIGIN||"http://localhost:3200";
   if(production){
@@ -60,7 +63,7 @@ export function createApp(store) {
   if (production && (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32)) throw new Error("JWT_SECRET must be at least 32 characters");
   const secret=process.env.JWT_SECRET || randomBytes(48).toString("hex");
   const key=process.env.RAZORPAY_KEY_ID;
-  const gateway=!publicDemo && key?.startsWith("rzp_test_") && process.env.RAZORPAY_KEY_SECRET ? new Razorpay({key_id:key,key_secret:process.env.RAZORPAY_KEY_SECRET}) : null;
+  const gateway=!publicDemo && !tenantMode && key?.startsWith("rzp_test_") && process.env.RAZORPAY_KEY_SECRET ? new Razorpay({key_id:key,key_secret:process.env.RAZORPAY_KEY_SECRET}) : null;
   const cookie={httpOnly:true,sameSite:"lax",secure:production,path:"/api"};
   const api=express.Router();
   const demoBookingEdits=new Map();
@@ -72,18 +75,36 @@ export function createApp(store) {
     next();
   });
   api.use(rateLimit({windowMs:60000,limit:150,standardHeaders:"draft-8",legacyHeaders:false,message:{error:"Too many requests. Please try again shortly."}}));
-  api.use((req,res,next)=>{
+  api.get("/health",(req,res)=>res.set("Cache-Control","no-store").json({status:"ok",tenantMode,demo:!tenantMode&&!production&&!publicDemo,publicDemo,payments:gateway?"razorpay":production||publicDemo||tenantMode?"unavailable":"simulation"}));
+  api.use(async(req,res,next)=>{
     res.set("Cache-Control","no-store");
     if (["POST","PUT","PATCH","DELETE"].includes(req.method) && req.get("origin")!==origin) return next(Object.assign(new Error("Request origin rejected"),{status:403}));
     req.publicDemo=publicDemo;
     const demoBookingUpdate=req.method==="PATCH"&&/^\/admin\/bookings\/[^/]+\/?$/.test(req.path);
     if(publicDemo&&!demoBookingUpdate&&!["GET","HEAD","OPTIONS"].includes(req.method)&&!(req.method==="POST"&&["/auth/demo","/auth/logout"].includes(req.path)))return next(Object.assign(new Error("Changes are disabled in the public demo"),{status:403}));
-    try {
-      const claim=jwt.verify(req.cookies.hub_session,secret,{algorithms:["HS256"],audience:"learning-hub"});
-      req.user=store.read().users.find(u=>u.id===claim.sub && u.version===claim.ver && !u.disabled);
-      if(publicDemo&&req.user?.role==="admin"&&claim.jti)req.demoSession=claim.jti;
-    } catch {}
-    next();
+    let claim;
+    try { claim=jwt.verify(req.cookies.hub_session,secret,{algorithms:["HS256"],audience:"learning-hub"}); } catch {}
+    function authenticate(){
+      if(claim && (!tenantMode||claim.workspace===store.organization().id)){
+        req.user=store.read().users.find(u=>u.id===claim.sub && u.version===claim.ver && !u.disabled);
+        if(publicDemo&&req.user?.role==="admin"&&claim.jti)req.demoSession=claim.jti;
+      }
+      if(tenantMode&&store.organization().slug===platformSlug&&!req.path.startsWith("/auth/")&&!req.path.startsWith("/platform/"))
+        fail(404,"Route not found");
+      if(tenantMode&&req.user?.mustChangePassword&&!["/auth/change-password","/auth/logout","/auth/me","/auth/login","/auth/forgot","/auth/reset"].includes(req.path))
+        fail(403,"Change your temporary password to continue");
+      next();
+    }
+    if(!tenantMode)return authenticate();
+    const selectsWorkspace=req.method==="POST"&&["/auth/login","/auth/forgot","/auth/reset"].includes(req.path);
+    if(selectsWorkspace){
+      const slug=slugSchema.parse(req.body?.organization||defaultSlug);
+      return store.withWorkspace(slug,authenticate);
+    }
+    if(req.method==="POST"&&req.path==="/auth/logout"&&claim?.slug){
+      res.clearCookie("hub_session",cookie);
+    }
+    return store.withWorkspace(claim?.slug||defaultSlug,authenticate);
   });
   const auth=(...roles)=>(req,res,next)=>{
     if (!req.user) return next(Object.assign(new Error("Sign in to continue"),{status:401}));
@@ -91,7 +112,8 @@ export function createApp(store) {
     next();
   };
   const setSessionCookie=(res,user)=>{
-    res.cookie("hub_session",jwt.sign({ver:user.version},secret,{subject:user.id,audience:"learning-hub",expiresIn:"8h",algorithm:"HS256",...(publicDemo?{jwtid:randomUUID()}:{})}),{...cookie,maxAge:28800000});
+    const scope=tenantMode?{workspace:store.organization().id,slug:store.organization().slug}:{};
+    res.cookie("hub_session",jwt.sign({ver:user.version,...scope},secret,{subject:user.id,audience:"learning-hub",expiresIn:"8h",algorithm:"HS256",...(publicDemo?{jwtid:randomUUID()}:{})}),{...cookie,maxAge:28800000});
   };
   const session=(res,user)=>{
     setSessionCookie(res,user);
@@ -107,7 +129,6 @@ export function createApp(store) {
   };
   const registration=z.object({name:str,email,password});
   const authLimit=rateLimit({windowMs:60000,limit:18,standardHeaders:"draft-8",legacyHeaders:false,message:{error:"Too many attempts. Please try again shortly."}});
-  api.get("/health",(req,res)=>res.json({status:"ok",demo:!production&&!publicDemo,publicDemo,payments:gateway?"razorpay":production||publicDemo?"unavailable":"simulation"}));
   api.post("/auth/demo",authLimit,(req,res)=>{
     if(!publicDemo)fail(404,"Route not found");
     const {role}=z.object({role:z.enum(["student","parent","trainer","admin"])}).parse(req.body);
@@ -115,7 +136,10 @@ export function createApp(store) {
     if(!user)fail(503,"Demo account is unavailable");
     session(res,user);
   });
-  api.post("/auth/register",authLimit,async(req,res)=>session(res,await addUser(registration.parse(req.body),"parent")));
+  api.post("/auth/register",authLimit,async(req,res)=>{
+    if(tenantMode)fail(404,"Route not found");
+    session(res,await addUser(registration.parse(req.body),"parent"));
+  });
   api.post("/auth/login",authLimit,async(req,res)=>{
     const body=z.object({email,password}).parse(req.body);
     const user=store.read().users.find(u=>u.email===body.email && !u.disabled);
@@ -141,7 +165,7 @@ export function createApp(store) {
       if(u){u.resetHash=hash(token);u.resetUntil=Date.now()+1800000;}
       return u;
     });
-    const link=origin+"/reset?token="+token;
+    const link=origin+"/reset?token="+token+(tenantMode?"&organization="+encodeURIComponent(store.organization().slug):"");
     if(user && process.env.SMTP_URL) {
       await nodemailer.createTransport(process.env.SMTP_URL).sendMail({from:process.env.SMTP_FROM||"learning@example.com",to:user.email,subject:"Reset your Smart Learning Hub password",text:link});
     }
@@ -153,9 +177,23 @@ export function createApp(store) {
     await store.change(db=>{
       const u=db.users.find(x=>x.resetHash===hash(body.token) && x.resetUntil>Date.now() && !x.disabled);
       if(!u) fail(400,"This reset link has expired or was already used");
-      Object.assign(u,{hash:digest,version:u.version+1}); delete u.resetHash; delete u.resetUntil;
+      Object.assign(u,{hash:digest,version:u.version+1,mustChangePassword:false}); delete u.resetHash; delete u.resetUntil;
     });
     res.json({ok:true});
+  });
+  api.post("/auth/change-password",authLimit,auth(),async(req,res)=>{
+    if(publicDemo)fail(403,"Changes are disabled in the public demo");
+    const body=z.object({currentPassword:password,password}).parse(req.body);
+    if(body.currentPassword===body.password)fail(400,"Choose a different password");
+    if(!await bcrypt.compare(body.currentPassword,req.user.hash))fail(401,"Current password is incorrect");
+    const digest=await bcrypt.hash(body.password,12);
+    const user=await store.change(db=>{
+      const u=requireItem(db.users.find(u=>u.id===req.user.id&&u.version===req.user.version&&!u.disabled));
+      Object.assign(u,{hash:digest,version:u.version+1,mustChangePassword:false});
+      delete u.resetHash; delete u.resetUntil;
+      return u;
+    });
+    session(res,user);
   });
   api.post("/children",auth("parent"),async(req,res)=>{
     const b=registration.extend({age:str,consent:z.literal(true,"Guardian consent is required")}).parse(req.body);
@@ -188,6 +226,7 @@ export function createApp(store) {
     res.status(201).json({ok:true});
   });
   api.post("/orders",auth("student","parent"),async(req,res)=>{
+    if(tenantMode)fail(503,"Online payment collection is disabled");
     const b=z.object({studentId:str,courseId:str,batchId:str}).parse(req.body);
     const order=await store.change(async db=>{
       const student=db.users.find(u=>u.id===b.studentId);
@@ -209,6 +248,7 @@ export function createApp(store) {
     res.status(201).json({...order,key:order.mode==="razorpay"?key:undefined});
   });
   api.post("/orders/:id/verify",auth("parent","student"),async(req,res)=>{
+    if(tenantMode)fail(503,"Online payment collection is disabled");
     const b=z.object({paymentId:str.optional(),signature:str.optional()}).parse(req.body);
     const enrollment=await store.change(async db=>{
       const order=requireItem(db.orders.find(x=>x.id===req.params.id && x.payerId===req.user.id));
@@ -227,6 +267,7 @@ export function createApp(store) {
     res.json(enrollment);
   });
   api.post("/orders/:id/cancel",auth("parent","student"),async(req,res)=>{
+    if(tenantMode)fail(503,"Online payment collection is disabled");
     await store.change(db=>{const o=requireItem(db.orders.find(x=>x.id===req.params.id && x.payerId===req.user.id));if(o.status==="pending" && o.mode!=="razorpay") o.status="cancelled";});
     res.json({ok:true});
   });
@@ -240,7 +281,7 @@ export function createApp(store) {
     const visible=x=>courseSet.has(x.courseId) && (staff || !x.studentId || studentSet.has(x.studentId));
     const enrollments=db.enrollments.filter(visible);
     res.json({
-      publicDemo,user:safeUser(u),children:students.map(safeUser),courses,enrollments,
+      publicDemo,organization:tenantMode?store.organization():undefined,user:safeUser(u),children:students.map(safeUser),courses,enrollments,
       assignments:db.assignments.filter(visible),quizzes:db.quizzes.filter(visible).map(showQuiz),
       submissions:db.submissions.filter(visible),attempts:db.attempts.filter(a=>a.submittedAt && visible(a)),
       attendance:db.attendance.filter(visible),classes:db.classes.filter(x=>visible(x) && (staff || enrollments.some(e=>e.courseId===x.courseId && e.batchId===x.batchId))),notifications:db.notifications.filter(visible),
@@ -296,10 +337,11 @@ export function createApp(store) {
   const pdf=(res,title,lines)=>{
     res.attachment(title.toLowerCase().replaceAll(" ","-")+".pdf").type("application/pdf");
     const doc=new PDFDocument({size:"A4",margin:55});
-    doc.pipe(res); doc.fillColor("#4F46E5").fontSize(14).text("TOPPER SHIKSHA  /  SMART LEARNING HUB");
+    doc.pipe(res); doc.fillColor("#4F46E5").fontSize(14).text(tenantMode?store.organization().name:"TOPPER SHIKSHA  /  SMART LEARNING HUB");
     doc.moveDown(2).fillColor("#0F172A").fontSize(32).text(title);
     doc.moveDown().fontSize(14); for(const line of lines) doc.text(line).moveDown(0.6);
-    doc.moveDown(2).fontSize(10).text("Independent technical demonstration"); doc.end();
+    if(!tenantMode)doc.moveDown(2).fontSize(10).text("Independent technical demonstration");
+    doc.end();
   };
   api.get("/certificates/:id",auth("parent","student"),(req,res)=>{
     const db=store.read();
@@ -309,8 +351,9 @@ export function createApp(store) {
     pdf(res,"Certificate of Completion",[db.users.find(u=>u.id===e.studentId).name,c.title,"Reference "+e.id,"Completed "+(e.lastActivity||e.createdAt).slice(0,10)]);
   });
   api.get("/receipts/:id",auth(),(req,res)=>{
-    const o=requireItem(store.read().orders.find(x=>x.id===req.params.id && x.status==="paid" && (req.user.role==="admin" || x.payerId===req.user.id)));
-    pdf(res,"Payment Receipt",[req.user.name,money(o.amount),"Reference "+o.id,"Mode "+o.mode]);
+    const db=store.read();
+    const o=requireItem(db.orders.find(x=>x.id===req.params.id && x.status==="paid" && (req.user.role==="admin" || x.payerId===req.user.id)));
+    pdf(res,"Payment Receipt",[db.users.find(user=>user.id===o.payerId)?.name||"Account holder",money(o.amount),"Reference "+o.id,"Mode "+o.mode]);
   });
   api.get("/reports/:id",auth("parent","student"),(req,res)=>{
     const db=store.read();
@@ -319,10 +362,16 @@ export function createApp(store) {
       const c=db.courses.find(x=>x.id===e.courseId);return c.title+" - "+c.lessons.filter(l=>e.completed.includes(l.id)).length+"/"+c.lessons.length+" lessons completed";
     })]);
   });
-  api.post("/admin/trainers",auth("admin"),async(req,res)=>res.status(201).json(safeUser(await addUser(registration.parse(req.body),"trainer"))));
+  api.post("/admin/trainers",auth("admin"),async(req,res)=>{
+    if(tenantMode)fail(404,"Use workspace user management");
+    res.status(201).json(safeUser(await addUser(registration.parse(req.body),"trainer")));
+  });
   api.patch("/admin/users/:id",auth("admin"),async(req,res)=>{
     const {disabled}=z.object({disabled:z.boolean()}).parse(req.body);
-    await store.change(db=>{const u=requireItem(db.users.find(x=>x.id===req.params.id && x.role!=="admin"));u.disabled=disabled;u.version++;});
+    await store.change(db=>{
+      const u=requireItem(db.users.find(x=>x.id===req.params.id && x.role!=="admin"));u.disabled=disabled;u.version++;
+      if(tenantMode)db.audit.push({id:randomUUID(),actor:req.user.id,label:(disabled?"Deactivated ":"Activated ")+u.id,createdAt:stamp()});
+    });
     res.json({ok:true});
   });
   api.post("/admin/courses",auth("admin"),async(req,res)=>res.status(201).json(await saveCourse(req)));
@@ -402,6 +451,7 @@ export function createApp(store) {
       Object.assign(row,b,{gradedAt:stamp(),pending:false});return row;
     }));
   });
+  if(tenantMode)registerTenantRoutes(api,store,auth,fail,safeUser);
   registerAttendance(api,store,auth);
   app.use("/api",api);
   app.use((req,res)=>res.status(404).json({error:"Route not found"}));
@@ -409,7 +459,7 @@ export function createApp(store) {
     if(res.headersSent) return next(error);
     if(error instanceof z.ZodError) return res.status(400).json({error:error.issues.map(i=>i.path.join(".")+": "+i.message).join("; ")});
     const status=error.status || 500;
-    if(status>=500) console.error(JSON.stringify({event:"request.error",message:error.message}));
+    if(status>=500) console.error(JSON.stringify({event:"request.error",name:error.name,status}));
     res.status(status).json({error:status>=500?"Service temporarily unavailable":error.message});
   });
   return app;

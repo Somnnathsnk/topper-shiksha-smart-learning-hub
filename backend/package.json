@@ -6,6 +6,7 @@
     "dev": "node --env-file-if-exists=../.env --watch server.mjs",
     "start": "node --env-file-if-exists=../.env server.mjs",
     "seed": "node --env-file-if-exists=../.env seed.mjs",
+    "bootstrap:tenants": "node --env-file-if-exists=../.env bootstrap-tenants.mjs",
     "build": "node --check server.mjs",
     "lint": "node --check app.mjs",
     "test": "node --test"

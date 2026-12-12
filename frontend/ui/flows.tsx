@@ -7,7 +7,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { toast } from "sonner";
 import { ArrowRight, CalendarDays, Check, Clock, Eye, EyeOff, Users } from "lucide-react";
-import { api, errorText, type User } from "./api";
+import { api, errorText, type User, type SessionUser } from "./api";
 import { CourseCard, price, topics, type Course } from "./catalog";
 export const ages=["7–10","8–12","11–15"];
 export const fieldValues=(form:HTMLFormElement)=>Object.fromEntries(new FormData(form));
@@ -56,17 +56,18 @@ export function Demo({course}:{course?:string}){
 }
 const authForm=z.object({email:z.email(),password:z.string().min(10,"Use at least 10 characters"),name:z.string().max(240)});
 type AuthForm=z.infer<typeof authForm>;
-export function Login({mode,next,token}:{mode:string;next?:string;token?:string}){
- const router=useRouter(),{data:health}=useRemote<{demo:boolean;publicDemo:boolean}>("/health");
+export function Login({mode,next,token,initialOrganization}:{mode:string;next?:string;token?:string;initialOrganization?:string}){
+ const router=useRouter(),{data:health}=useRemote<{demo:boolean;publicDemo:boolean;tenantMode?:boolean}>("/health");
+ const [organization,setOrganization]=useState(initialOrganization||"topper-shiksha");
  const destination=next&&/^\/courses\/[a-zA-Z0-9-]+$/.test(next)?next:"/dashboard";
  const [busy,setBusy]=useState(false),[problem,setProblem]=useState(""),[message,setMessage]=useState(""),[preview,setPreview]=useState(""),[showPassword,setShowPassword]=useState(false);
  const form=useForm<AuthForm>({resolver:zodResolver(authForm),defaultValues:{email:mode==="reset"?"reset@example.com":"",password:mode==="forgot"?"placeholder":"",name:""}});
  async function send(credentials:AuthForm){
   setBusy(true);setProblem("");setMessage("");setPreview("");
   try{
-   if(mode==="forgot"){const res=await api<{message:string;preview?:string}>("/auth/forgot","POST",{email:credentials.email});setMessage(res.message);setPreview(res.preview||"");}
-   else if(mode==="reset"){await api("/auth/reset","POST",{password:credentials.password,token});toast.success("Password updated");router.push("/login");}
-   else{await api("/auth/"+(mode==="register"?"register":"login"),"POST",credentials);router.push(destination);}
+   if(mode==="forgot"){const res=await api<{message:string;preview?:string}>("/auth/forgot","POST",{email:credentials.email,organization});setMessage(res.message);setPreview(res.preview||"");}
+   else if(mode==="reset"){await api("/auth/reset","POST",{password:credentials.password,token,organization});toast.success("Password updated");router.push("/login");}
+   else{const user=await api<SessionUser>("/auth/"+(mode==="register"?"register":"login"),"POST",{...credentials,organization});router.push(user.mustChangePassword?"/change-password":user.role==="superadmin"?"/platform":destination);}
   }catch(e){setProblem(errorText(e));}finally{setBusy(false);}
  }
  async function enterPublicDemo(role:string){
@@ -76,8 +77,9 @@ export function Login({mode,next,token}:{mode:string;next?:string;token?:string}
   finally{setBusy(false);}
  }
  if(health?.publicDemo)return <><PageTop label="PUBLIC DEMONSTRATION" title="Explore a demo workspace">Choose a role to enter with fictional records. Changes and payments are disabled.</PageTop><section className="wrap narrow section"><div className="panel stack"><h2>Choose a role</h2><div className="group">{["student","parent","trainer","admin"].map(role=><button key={role} disabled={busy} className="button secondary capitalize" onClick={()=>enterPublicDemo(role)}>{role==="admin"?"Administrator":role}</button>)}</div>{problem&&<p className="error" role="alert">{problem}</p>}</div></section></>;
+ if(mode==="register"&&health?.tenantMode)return <section className="wrap narrow section"><div className="panel"><h1>Request an account</h1><p>Contact your organization administrator for access.</p><Link href="/login">Back to login</Link></div></section>;
  const title=({register:"Create a guardian account",forgot:"Reset your password",reset:"Choose a new password"} as Record<string,string>)[mode]||"Welcome back";
- return <><PageTop label="SMART LEARNING HUB" title={title}>{mode==="register"?"Start with your guardian account. Add a child profile after signing in.":undefined}</PageTop><section className="wrap narrow section"><div className="panel stack"><form className="form" onSubmit={form.handleSubmit(send)}>{mode==="register"&&<label>Guardian name<input autoComplete="name" required {...form.register("name")}/></label>}{mode!=="reset"&&<label>Email<input type="email" autoComplete="email" required {...form.register("email")}/><span className="error">{form.formState.errors.email?.message}</span></label>}{mode!=="forgot"&&<label>Password<span className="password-field"><input type={showPassword?"text":"password"} autoComplete={mode==="login"?"current-password":"new-password"} required {...form.register("password")}/><button type="button" aria-label={showPassword?"Hide password":"Show password"} onClick={()=>setShowPassword(!showPassword)}>{showPassword?<EyeOff size={18}/>:<Eye size={18}/>}</button></span><span className="error">{form.formState.errors.password?.message}</span></label>}{problem&&<p className="error" role="alert">{problem}</p>}{message&&<p role="status">{message}</p>}{preview&&<a className="link" href={preview}>Open development reset preview</a>}<button className="button primary" disabled={busy}>{mode==="login"?"Log in":mode==="forgot"?"Request reset":mode==="reset"?"Set password":"Create account"}</button></form>{mode==="login"?<div className="actions"><Link className="link" href={"/register"+(next?"?next="+encodeURIComponent(next):"")}>Create account</Link><Link className="link" href="/forgot">Forgot password?</Link></div>:<Link className="link" href="/login">Back to login</Link>}{mode==="login"&&health?.demo&&<div className="notice"><h3>Development quick login</h3><div className="group">{["student","parent","trainer","admin"].map(role=><button key={role} disabled={busy} className="button secondary capitalize" onClick={()=>send({email:role+"@example.com",password:"Demo@12345",name:""})}>{role}</button>)}</div></div>}</div></section></>;
+ return <><PageTop label="SMART LEARNING HUB" title={title}>{mode==="register"?"Start with your guardian account. Add a child profile after signing in.":undefined}</PageTop><section className="wrap narrow section"><div className="panel stack"><form className="form" onSubmit={form.handleSubmit(send)}>{health?.tenantMode&&mode!=="reset"&&<label>Organization slug<input value={organization} onChange={event=>setOrganization(event.target.value)} required autoComplete="organization"/></label>}{mode==="register"&&<label>Guardian name<input autoComplete="name" required {...form.register("name")}/></label>}{mode!=="reset"&&<label>Email<input type="email" autoComplete="email" required {...form.register("email")}/><span className="error">{form.formState.errors.email?.message}</span></label>}{mode!=="forgot"&&<label>Password<span className="password-field"><input type={showPassword?"text":"password"} autoComplete={mode==="login"?"current-password":"new-password"} required {...form.register("password")}/><button type="button" aria-label={showPassword?"Hide password":"Show password"} onClick={()=>setShowPassword(!showPassword)}>{showPassword?<EyeOff size={18}/>:<Eye size={18}/>}</button></span><span className="error">{form.formState.errors.password?.message}</span></label>}{problem&&<p className="error" role="alert">{problem}</p>}{message&&<p role="status">{message}</p>}{preview&&<a className="link" href={preview}>Open development reset preview</a>}<button className="button primary" disabled={busy}>{mode==="login"?"Log in":mode==="forgot"?"Request reset":mode==="reset"?"Set password":"Create account"}</button></form>{mode==="login"?<div className="actions">{health&&!health.tenantMode&&<Link className="link" href={"/register"+(next?"?next="+encodeURIComponent(next):"")}>Create account</Link>}<Link className="link" href={"/forgot?organization="+encodeURIComponent(organization)}>Forgot password?</Link></div>:<Link className="link" href="/login">Back to login</Link>}{mode==="login"&&health?.demo&&<div className="notice"><h3>Development quick login</h3><div className="group">{["student","parent","trainer","admin"].map(role=><button key={role} disabled={busy} className="button secondary capitalize" onClick={()=>send({email:role+"@example.com",password:"Demo@12345",name:""})}>{role}</button>)}</div></div>}</div></section></>;
 }
 export function Inquiry({school=false}:{school?:boolean}){
  const [sent,setSent]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState("");

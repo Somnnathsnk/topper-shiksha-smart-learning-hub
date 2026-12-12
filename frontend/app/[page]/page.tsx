@@ -2,6 +2,7 @@ import Link from "next/link";
 import {notFound} from "next/navigation";
 import {Catalog,Demo,Inquiry,Login,PageTop} from "../../ui/flows";
 import Dashboard from "../../ui/dashboard";
+import {ChangePassword,Platform} from "../../ui/tenant-admin";
 const staticPages:Record<string,{title:string;label:string;intro:string;sections?:[string,string][]}> = {
  about:{title:"Learn by making",label:"ABOUT THE HUB",intro:"Topper Shiksha Smart Learning Hub is an independent technical demonstration inspired by activity-led education in Bengaluru.",sections:[["Build, test and explain","Learners make prototypes, record results and share what they would improve."],["Learn with a guardian","Guardians create learner profiles and follow progress from their own dashboard."]]},
  programs:{title:"Learning beyond the lesson",label:"PROGRAMS",intro:"Explore short holiday studios and programs for schools."},
@@ -16,7 +17,9 @@ export default async function Route({params,searchParams}:{params:Promise<{page:
  const param=(key:string)=>typeof q[key]==="string"?q[key]:undefined;
  if(page==="courses")return <Catalog initial={param("category")} initialAge={param("age")} initialQuery={param("q")}/>;
  if(page==="demo")return <Demo course={param("course")}/>;
- if(["login","register","forgot","reset"].includes(page))return <Login mode={page} next={param("next")} token={param("token")}/>;
+ if(["login","register","forgot","reset"].includes(page))return <Login mode={page} next={param("next")} token={param("token")} initialOrganization={param("organization")}/>;
+ if(page==="platform")return <Platform/>;
+ if(page==="change-password")return <ChangePassword/>;
  if(page==="dashboard")return <Dashboard/>;
  if(!Object.hasOwn(staticPages,page))notFound();
  const data=staticPages[page];
