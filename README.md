@@ -71,7 +71,9 @@ Use a dedicated local data file when running browser tests. Start both productio
 
 ## Hosted portfolio
 
-See [deployment instructions](DEPLOYMENT.md) for GitHub, Vercel, Render and Atlas setup. The hosted demo is designed for role-based exploration using fictional records. Registration, payments and data changes are disabled in public mode. A verified live URL has not yet been recorded.
+[Open the live demo](https://topper-shiksha-smart-learning-hub.onrender.com/) or go straight to [demo login](https://topper-shiksha-smart-learning-hub.onrender.com/login) and choose a role.
+
+The live frontend and API run together on Render with read-only fictional records loaded into memory. Registration, payments, and data changes are disabled. See the [deployment instructions](DEPLOYMENT.md) for configuration and the Atlas-backed setup.
 
 ```mermaid
 flowchart LR
