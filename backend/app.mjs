@@ -232,7 +232,7 @@ export function createApp(store) {
     const visible=x=>courseSet.has(x.courseId) && (staff || !x.studentId || studentSet.has(x.studentId));
     const enrollments=db.enrollments.filter(visible);
     res.json({
-      user:safeUser(u),children:students.map(safeUser),courses,enrollments,
+      publicDemo,user:safeUser(u),children:students.map(safeUser),courses,enrollments,
       assignments:db.assignments.filter(visible),quizzes:db.quizzes.filter(visible).map(showQuiz),
       submissions:db.submissions.filter(visible),attempts:db.attempts.filter(a=>a.submittedAt && visible(a)),
       attendance:db.attendance.filter(visible),classes:db.classes.filter(x=>visible(x) && (staff || enrollments.some(e=>e.courseId===x.courseId && e.batchId===x.batchId))),notifications:db.notifications.filter(visible),

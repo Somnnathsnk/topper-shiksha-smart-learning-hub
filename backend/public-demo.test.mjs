@@ -29,7 +29,12 @@ test("production public demo exposes limited sessions and protects fictional dat
    const header=access.headers.get("set-cookie");
    assert.match(header,/HttpOnly/i);assert.match(header,/Secure/i);assert.match(header,/SameSite=Lax/i);
    const cookie=header.split(";")[0];
-   assert.equal((await (await read("/dashboard",cookie)).json()).user.role,role);
+   const dashboard=await (await read("/dashboard",cookie)).json();
+   assert.equal(dashboard.user.role,role);
+   assert.equal(dashboard.publicDemo,true);
+   if(role==="admin"){
+    assert.equal((await write("/admin/bookings/DEMO-WELCOME",{status:"Confirmed"},cookie,"PATCH")).status,403);
+   }
    const attendance=await (await read("/attendance",cookie)).json();
    assert.equal(attendance.canMark,false);assert.equal(attendance.canConfigure,false);
    assert.equal((await write("/attendance/sessions/class-robotics",{},cookie,"PUT")).status,403);
