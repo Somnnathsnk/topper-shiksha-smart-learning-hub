@@ -52,6 +52,12 @@ starts Next.js on Render's `PORT` and binds Express to loopback port 4000.
 `/api/health` as the health check. The local Docker Compose configuration
 selects the development stage.
 
+For a read-only public demo without Atlas, set `PUBLIC_DEMO_MEMORY=true`
+alongside `PUBLIC_DEMO=true` and leave `MONGO_URI` unset. The API seeds only
+fictional data at startup and blocks mutations. The datastore is recreated
+on restart. To return to Atlas, remove `PUBLIC_DEMO_MEMORY` before setting
+`MONGO_URI`.
+
 | Setting | Location | Purpose |
 | --- | --- | --- |
 | `MONGO_URI` | Render secret | Atlas connection string |
