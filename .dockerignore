@@ -1,7 +1,12 @@
 **/node_modules
 **/.next
+**/.next-*
 **/.data
 .git
-.env
+**/.env
+**/.env.*
+!/.env.example
+**/*.pem
+**/*.key
 test-results
 playwright-report

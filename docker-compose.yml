@@ -6,7 +6,9 @@ services:
     ports:
       - "127.0.0.1:27017:27017"
   app:
-    build: .
+    build:
+      context: .
+      target: development
     environment:
       MONGO_URI: mongodb://mongo:27017/learning_hub
       WEB_ORIGIN: http://localhost:3200

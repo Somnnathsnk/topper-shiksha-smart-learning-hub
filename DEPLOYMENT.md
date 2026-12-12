@@ -44,6 +44,14 @@ The browser calls same-origin `/api`. Express checks the exact browser origin be
 
 ## Environment and commands
 
+If you deployed this repository as a single Docker web service on Render, use
+the root Dockerfile without a Docker Command override. The production stage
+starts Next.js on Render's `PORT` and binds Express to loopback port 4000.
+`RENDER_EXTERNAL_URL` supplies the public HTTPS origin unless you set
+`WEB_ORIGIN` explicitly. Set `MONGO_URI` and `JWT_SECRET` at runtime, and use
+`/api/health` as the health check. The local Docker Compose configuration
+selects the development stage.
+
 | Setting | Location | Purpose |
 | --- | --- | --- |
 | `MONGO_URI` | Render secret | Atlas connection string |
